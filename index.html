@@ -1,0 +1,200 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Public Posting Board</title>
+  <style>
+    :root{
+      --bg:#121212;
+      --card:#1c1c1c;
+      --muted:#b0b0b0;
+      --accent:#00f0ff;
+      --highlight:#ffa500;
+      --success:#00ff7f;
+      --maxw:900px;
+      --glass: rgba(255,255,255,0.05);
+      font-family: Inter, ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial;
+    }
+    html,body{height:100%; margin:0; background:var(--bg); color:#f0f0f0; display:flex; align-items:center; justify-content:center; padding:32px;}
+    .wrap{width:100%; max-width:var(--maxw);}    
+    header{display:flex;align-items:center;gap:12px;margin-bottom:18px}
+    .logo{width:56px;height:56px;border-radius:12px;background:var(--highlight);display:flex;align-items:center;justify-content:center;font-weight:700;color:#121212}
+    h1{font-size:20px;margin:0; color:var(--accent)}
+    p.lead{margin:0;color:var(--muted);font-size:13px}
+
+    .board{background:var(--card);border-radius:14px;padding:18px;box-shadow:0 6px 24px rgba(0,0,0,0.6)}
+    form{display:grid;grid-template-columns:1fr auto;gap:12px;margin-bottom:12px}
+    textarea{resize:vertical;min-height:68px;padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,0.05);background:var(--glass);color:inherit;font-size:14px}
+    input[type="text"]{padding:10px;border-radius:10px;border:1px solid rgba(255,255,255,0.05);background:transparent;color:inherit}
+    button{background:var(--highlight);border:0;padding:10px 16px;border-radius:10px;font-weight:600;cursor:pointer;color:#121212}
+    button:disabled{opacity:0.6;cursor:not-allowed}
+
+    .meta{display:flex;align-items:center;gap:10px;color:var(--muted);font-size:13px;margin-bottom:10px}
+    .limit{color:var(--muted);font-size:13px}
+
+    .posts{display:flex;flex-direction:column;gap:10px}
+    .post{background:rgba(255,255,255,0.02);padding:12px;border-radius:10px;border:1px solid rgba(255,255,255,0.05)}
+    .post .head{display:flex;justify-content:space-between;align-items:center;margin-bottom:6px}
+    .post .name{font-weight:700; color:var(--accent)}
+    .post .time{color:var(--muted);font-size:12px}
+    .post .body{white-space:pre-wrap;color:#f0f0f0}
+
+    .empty{padding:18px;text-align:center;color:var(--muted)}
+
+    footer.tips{margin-top:14px;color:var(--muted);font-size:13px}
+
+    @media (max-width:520px){.wrap{padding:0 10px}.logo{width:46px;height:46px}}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <header>
+      <div class="logo">PB</div>
+      <div>
+        <h1>Public Posting Board</h1>
+        <p class="lead">Share messages visible to everyone.</p>
+      </div>
+    </header>
+
+    <div class="board" role="region" aria-label="posting board">
+      <div class="meta">
+        <div class="limit">Max 500 characters per post. Name is required.</div>
+        <div style="margin-left:auto;color:var(--muted);font-size:13px">Status: <span id="status">idle</span></div>
+      </div>
+
+      <form id="postForm" autocomplete="off">
+        <div style="display:flex;flex-direction:column;gap:8px">
+          <input id="name" type="text" placeholder="Your name (required)" maxlength="50" required />
+          <textarea id="message" placeholder="Write your message (max 500 chars)" maxlength="500"></textarea>
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;align-items:flex-end">
+          <div id="count" style="font-size:12px;color:var(--muted)">0 / 500</div>
+          <button id="sendBtn" type="submit">Post</button>
+        </div>
+      </form>
+
+      <div id="posts" class="posts" aria-live="polite">
+        <div class="empty">Loading posts...</div>
+      </div>
+
+      <footer class="tips">
+        This Board is served using AWS S3 bucket and functionality is implemented using python run time in AWS lambda.
+      </footer>
+    </div>
+  </div>
+
+  <script>
+
+  const API_BASE = 'backend api url';
+
+  const MAX_CHARS = 500;
+  const nameEl = document.getElementById('name');
+  const msgEl = document.getElementById('message');
+  const countEl = document.getElementById('count');
+  const sendBtn = document.getElementById('sendBtn');
+  const postsEl = document.getElementById('posts');
+  const statusEl = document.getElementById('status');
+  const form = document.getElementById('postForm');
+
+  msgEl.addEventListener('input', () => {
+    countEl.textContent = `${msgEl.value.length} / ${MAX_CHARS}`;
+  });
+
+\  function escapeHtml(s) {
+    return s.replaceAll('&','&amp;')
+            .replaceAll('<','&lt;')
+            .replaceAll('>','&gt;')
+            .replaceAll('"','&quot;')
+            .replaceAll("'","&#039;");
+  }
+
+  function timeAgo(ts) {
+    const d = new Date(ts);
+    const sec = Math.floor((Date.now() - d)/1000);
+    if(sec < 60) return sec+'s ago';
+    const min = Math.floor(sec/60);
+    if(min < 60) return min+'m ago';
+    const hr = Math.floor(min/60);
+    if(hr < 24) return hr+'h ago';
+    return Math.floor(hr/24)+'d ago';
+  }
+
+  async function fetchPosts() {
+    try {
+      console.log("loading posts")  
+      setStatus('loading posts');
+      const res = await fetch(API_BASE, {
+        method: 'GET',
+        cache: 'no-store',
+        headers: { 'Content-Type': 'application/json' },
+        mode: 'cors'
+      });
+      if(!res.ok) {
+        console.log("error loading posts");
+        throw new Error('Failed to load')}
+      const data = await res.json();
+      renderPosts(Array.isArray(data) ? data : data.items || []);
+      setStatus('loaded');
+    } catch(e) {
+      console.error(e);
+      postsEl.innerHTML = '<div class="empty">Could not load posts.</div>';
+      setStatus('error');
+
+    }
+  }
+
+  function renderPosts(list) {
+    if(!list || list.length===0){
+      postsEl.innerHTML = '<div class="empty">No posts yet.</div>';
+      return;
+    }
+    postsEl.innerHTML = '';
+    list.slice().reverse().forEach(item => {
+      const name = escapeHtml(item.name || 'Anonymous');
+      const msg = escapeHtml(item.message || '');
+      const time = item.createdAt || '';
+      const el = document.createElement('div');
+      el.className = 'post';
+      el.innerHTML = `<div class="head"><div class="name">${name}</div><div class="time">${time?timeAgo(time):''}</div></div><div class="body">${msg}</div>`;
+      postsEl.appendChild(el);
+    });
+  }
+
+  form.addEventListener('submit', async e => {
+    e.preventDefault();
+    const message = msgEl.value.trim(), name = nameEl.value.trim();
+    if(!name) return alert('Name is required');
+    if(!message) return alert('Type a message');
+    if(message.length > MAX_CHARS) return alert('Message too long');
+    setSending(true);
+    try {
+      const res = await fetch(API_BASE, {
+        method: 'POST',
+        headers: { 'Content-Type':'application/json' },
+        body: JSON.stringify({ name, message }),
+        mode: 'cors'
+      });
+      if(!res.ok){
+        const text = await res.text();
+        throw new Error('Server error: '+res.status+' '+text);
+      }
+      msgEl.value = '';
+      countEl.textContent = `0 / ${MAX_CHARS}`;
+      await fetchPosts();
+    } catch(err){
+      console.error(err);
+      alert('Failed to post: '+err.message);
+    } finally { setSending(false); }
+  });
+
+  function setStatus(t){ statusEl.textContent = t; }
+  function setSending(b){ sendBtn.disabled = b; setStatus(b ? 'sending...' : 'idle'); }
+
+\  setInterval(fetchPosts, 20000);
+  fetchPosts();
+  setStatus('idle');
+</script>
+
+</body>
+</html>
